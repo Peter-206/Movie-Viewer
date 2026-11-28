@@ -2,7 +2,7 @@
 
 // Input: Electron runtime. Output: Lifecycle, window, protocol, and session APIs.
 // Goal: Provide a private desktop player. Description: These APIs run in the main process.
-const { app, BrowserWindow, dialog, ipcMain, protocol, session } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, protocol, session, clipboard } = require("electron");
 // Input: Node runtime. Output: Asynchronous file reader. Goal: Load trusted files.
 // Description: The reader loads app assets, the trusted certificate, and the token.
 const { readFile, writeFile, mkdir, readdir, stat, open } = require("node:fs/promises");
@@ -23,6 +23,10 @@ const { Readable } = require("node:stream");
 const { join, extname, basename, dirname, isAbsolute } = require("node:path");
 // Input: Node runtime. Output: Readable file stream. Goal: Stream local movies directly. Description: No TCP connection is used.
 const { createReadStream, mkdirSync } = require("node:fs");
+// Input: Local database module. Output: Validated metadata and play operations. Goal: Keep SQLite isolated from Electron. Description: The module loads SQLite only when needed.
+const movieDatabase = require("./movie-database.cjs");
+// Input: Viewer settings. Output: Selected database path or null. Goal: Remember the catalogue. Description: Paths remain in the main process.
+let databasePath = null;
 
 if (process.env.MOVIE_SHELF_PROFILE) {
   mkdirSync(process.env.MOVIE_SHELF_PROFILE, { recursive: true });
@@ -225,7 +229,9 @@ async function scanLocalFolder(folder) {
         const candidatePath = join(dirname(path), artworkName);
         try { if ((await stat(candidatePath)).isFile()) { posterPath = candidatePath; break; } } catch { /* Artwork is optional. */ }
       }
-      entries.push({ path, size: metadata.size, modified: metadata.mtimeMs, posterPath,
+      // Input: Movie directory listing. Output: Sorted subtitle names. Goal: Offer local captions. Description: Only regular files are registered and at most twenty are exposed.
+      const subtitles = (await readdir(dirname(path), { withFileTypes: true })).filter((entry) => entry.isFile() && /\.(srt|vtt)$/i.test(entry.name)).map((entry) => entry.name).sort().slice(0, 20);
+      entries.push({ path, size: metadata.size, modified: metadata.mtimeMs, posterPath, subtitles,
         title: stem.toLowerCase() === "movie" ? basename(dirname(path)) : stem });
     } catch { /* Files may disappear during a scan. */ }
   }
@@ -416,12 +422,14 @@ async function routePlayerRequest(bridgeRequest) {
   // Input: Trusted local URL. Output: Source index and optional media ID. Goal: Restrict the bridge to configured hosts. Description: Numeric IDs are server catalog indexes.
   const route = new URL(bridgeRequest.url);
   // Input: Local pathname. Output: Catalog or media route pieces. Goal: Reject arbitrary forwarding. Description: Versioned numeric IDs exclude traversal and stale selections.
-  const match = route.search || route.hash ? null : /^\/(catalog|media|poster)\/(\d+)(?:\/(\d+-\d+))?$/.exec(route.pathname);
-  if (match && ((match[1] === "catalog" && match[3] === undefined) ||
-      ((match[1] === "media" || match[1] === "poster") && match[3] !== undefined))) {
+  const match = route.search || route.hash ? null : /^\/(catalog|media|poster|subtitle)\/(\d+)(?:\/(\d+-\d+))?(?:\/(\d+))?$/.exec(route.pathname);
+  if (match && ((match[1] === "catalog" && match[3] === undefined && match[4] === undefined) ||
+      ((match[1] === "media" || match[1] === "poster") && match[3] !== undefined && match[4] === undefined) ||
+      (match[1] === "subtitle" && match[3] !== undefined && match[4] !== undefined))) {
     // Input: Route index. Output: Configured host. Goal: Resolve one source. Description: Missing indexes return 404.
     const source = sources[Number(match[2])];
     if (!source) return new Response(null, { status: 404 });
+    if (source.type === "remote" && match[1] === "subtitle") return new Response(null, { status: 404 });
     if (source.type === "remote") return forwardMedia(bridgeRequest, source, match[1] === "catalog" ? "/catalog" : `/${match[1]}/${match[3]}`);
     // Input: Local source and folder contents. Output: Current scan. Goal: Refresh direct local catalog. Description: Media bytes are untouched until selection.
     let snapshot = localCatalogs.get(Number(match[2]));
@@ -430,16 +438,29 @@ async function routePlayerRequest(bridgeRequest) {
       let entries;
       try { entries = await scanLocalFolder(source.folder); } catch { return new Response(null, { status: 503 }); }
       // Input: Paths, sizes, and modification times. Output: Decimal catalog version. Goal: Reject stale local movie IDs after a changed scan. Description: SHA-256 changes when the registered files change.
-      const version = BigInt("0x" + createHash("sha256").update(JSON.stringify(entries.map((entry) => [entry.path, entry.size, entry.modified]))).digest("hex").slice(0, 12)).toString();
+      const version = BigInt("0x" + createHash("sha256").update(JSON.stringify(entries.map((entry) => [entry.path, entry.size, entry.modified, entry.subtitles]))).digest("hex").slice(0, 12)).toString();
       snapshot = { entries, version };
       localCatalogs.set(Number(match[2]), snapshot);
-      return new Response(JSON.stringify({ movies: entries.map((entry, index) => ({ id: `${version}-${index}`, title: entry.title, bytes: entry.size, poster: Boolean(entry.posterPath) })) }),
+      return new Response(JSON.stringify({ movies: entries.map((entry, index) => ({ id: `${version}-${index}`, title: entry.title, bytes: entry.size, poster: Boolean(entry.posterPath), folder: basename(dirname(entry.path)), subtitles: entry.subtitles })) }),
         { headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
     }
     if (!snapshot || !match[3].startsWith(`${snapshot.version}-`)) return new Response(null, { status: 404 });
     // Input: Versioned asset ID. Output: Registered movie. Goal: Serve only scanned poster or video files. Description: Numeric IDs cannot select arbitrary paths.
     const indexedEntry = snapshot.entries[Number(match[3].split("-")[1])];
     if (match[1] === "media") return serveLocalMedia(bridgeRequest, indexedEntry);
+    if (match[1] === "subtitle") {
+      // Input: Scanned subtitle index. Output: Registered file name. Goal: Prevent arbitrary paths. Description: Only names captured during the scan are accepted.
+      const subtitleName = indexedEntry?.subtitles[Number(match[4])];
+      if (!subtitleName) return new Response(null, { status: 404 });
+      // Input: Movie directory and scanned name. Output: Subtitle path. Goal: Read the registered file. Description: The path never reaches the renderer.
+      const subtitlePath = join(dirname(indexedEntry.path), subtitleName);
+      try {
+        // Input: Registered subtitle. Output: Current file metadata. Goal: Reject oversized or non-file entries. Description: Symbolic links are rejected.
+        const subtitleMetadata = await require("node:fs/promises").lstat(subtitlePath);
+        if (!subtitleMetadata.isFile() || subtitleMetadata.size > 1024 * 1024) return new Response(null, { status: 404 });
+        return new Response(bridgeRequest.method === "HEAD" ? null : await readFile(subtitlePath), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      } catch { return new Response(null, { status: 404 }); }
+    }
     if (!indexedEntry?.posterPath) return new Response(null, { status: 404 });
     try {
       // Input: Fixed artwork path. Output: Small image bytes. Goal: Show local posters. Description: Oversized or changed artwork is rejected.
@@ -447,6 +468,12 @@ async function routePlayerRequest(bridgeRequest) {
       if (!posterMetadata.isFile() || posterMetadata.size > 10 * 1024 * 1024) return new Response(null, { status: 404 });
       return new Response(bridgeRequest.method === "HEAD" ? null : await readFile(indexedEntry.posterPath), { headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" } });
     } catch { return new Response(null, { status: 404 }); }
+  }
+  if (bridgeRequest.url === `${playerOrigin}/metadata`) {
+    // Input: Selected database. Output: Read-only metadata. Goal: Keep browsing available if the database is missing. Description: Invalid or unavailable databases produce an empty result.
+    let metadata = { database: null, movies: [] };
+    try { if (databasePath) metadata = movieDatabase.readMetadata(databasePath); } catch { /* Missing databases are treated as unavailable. */ }
+    return new Response(bridgeRequest.method === "HEAD" ? null : JSON.stringify(metadata), { headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
   }
   if (bridgeRequest.url === `${playerOrigin}/sources`) {
     return new Response(JSON.stringify(sources.map((source) => source.name)), {
@@ -474,6 +501,11 @@ async function openPlayer() {
   // Input: Launcher environment. Output: Validated source configuration. Goal: Constrain upstream requests.
   // Description: This object is only read by the main process.
   sources = await readSources();
+  try {
+    // Input: Persisted viewer settings. Output: Parsed configuration. Goal: Restore the selected database. Description: Missing or invalid settings leave metadata empty.
+    const viewerSettings = JSON.parse(await readFile(join(app.getPath("userData"), "viewer-settings.json"), "utf8"));
+    if (typeof viewerSettings.databasePath === "string" && isAbsolute(viewerSettings.databasePath)) databasePath = viewerSettings.databasePath;
+  } catch { /* First launch has no selected database. */ }
   // Input: Packaged executable name or development argument. Output: Role flag. Goal: Open the correct setup screen. Description: The ZIP ships two clearly named executables.
   const hostMode = /MovieShelfHost/i.test(process.execPath) || process.argv.includes("--host");
   // Input: Trusted renderer action. Output: IPC result. Goal: Keep filesystem and credentials in the main process. Description: Only the app origin may request these operations.
@@ -481,6 +513,27 @@ async function openPlayer() {
   // payload. Input: Form values. Output: Setup data. Goal: Pass user choices. Description: Paths are obtained from native pickers where possible.
   async function handleSetup(event, action, payload) {
     if (event.senderFrame?.url !== `${playerOrigin}/` && event.senderFrame?.url !== `${playerOrigin}/host.html`) throw new Error("Invalid setup request.");
+    if (!hostMode && action === "database-info") {
+      try { return databasePath ? movieDatabase.readMetadata(databasePath).database : null; } catch { return null; }
+    }
+    if (!hostMode && action === "pick-database") {
+      // Input: Native file picker. Output: Selected database path. Goal: Let the viewer select a catalogue. Description: Cancellation makes no change.
+      const choice = await dialog.showOpenDialog({ properties: ["openFile"], filters: [{ name: "Movie databases", extensions: ["db", "sqlite", "sqlite3"] }] });
+      if (choice.canceled || !choice.filePaths.length) return null;
+      // Input: Picked file. Output: Validated metadata. Goal: Reject unrelated files before saving. Description: Validation opens the database read only.
+      let info;
+      try { info = movieDatabase.readMetadata(choice.filePaths[0]).database; } catch { throw new Error("That file is not a Movie Shelf database."); }
+      await mkdir(app.getPath("userData"), { recursive: true });
+      await writeFile(join(app.getPath("userData"), "viewer-settings.json"), JSON.stringify({ databasePath: choice.filePaths[0] }, null, 2), { mode: 0o600 });
+      databasePath = choice.filePaths[0];
+      return info;
+    }
+    if (!hostMode && action === "count-play") {
+      if (typeof payload !== "string" || payload.length > 200) throw new Error("Invalid movie key.");
+      return databasePath ? movieDatabase.countPlay(databasePath, payload) : null;
+    }
+    // Input: Short pairing text. Output: System clipboard. Goal: Copy host details. Description: Renderer clipboard permission stays denied.
+    if (action === "copy") { if (typeof payload !== "string" || payload.length > 200) throw new Error("Invalid copy request."); clipboard.writeText(payload); return true; }
     if (action === "list") return sources.map((source) => ({ name: source.name, type: source.type }));
     if (action === "fullscreen" && !hostMode) {
       // Input: Viewer request and current window. Output: Fullscreen state. Goal: Make fullscreen work even when native video controls do not. Description: Only the trusted viewer can change its window.

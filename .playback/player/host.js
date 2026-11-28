@@ -69,3 +69,13 @@ window.shelfAPI.setup("addresses").then((addresses) => {
     addressInput.append(option);
   }
 }).catch((error) => { hostStatus.textContent = error.message; });
+// button. Input: Copy buttons. Output: Clipboard text. Goal: Copy the address or pairing code. Description: The label confirms for two seconds.
+for (const button of document.querySelectorAll("[data-copy]")) {
+  button.addEventListener("click", async () => {
+    try {
+      await window.shelfAPI.setup("copy", document.getElementById(button.dataset.copy).textContent);
+      button.textContent = "Copied";
+      setTimeout(() => { button.textContent = "Copy"; }, 2000);
+    } catch { hostStatus.textContent = "Could not copy. Select the text instead."; }
+  });
+}

@@ -3,69 +3,167 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Movie Shelf Playback</title>
+  <title>Movie Shelf</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/renderer.js" defer></script>
 </head>
 <body>
-  <main class="viewer-shell">
-    <aside class="sidebar">
-      <h1>Movie Shelf</h1>
-      <nav aria-label="Main navigation">
-        <button type="button" data-page-link="discover" aria-current="page">Discover</button>
-        <button type="button" data-page-link="library">Library</button>
-        <button type="button" data-page-link="sources">Sources</button>
-        <button type="button" data-page-link="player">Movie player</button>
-      </nav>
-      <div class="sidebar-sources">
-        <h2>Your sources</h2>
-        <span id="sources-status" role="status"></span>
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-film" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="2"/><path d="M7 2v20M17 2v20M2 12h20M2 7h5M2 17h5M17 17h5M17 7h5"/></symbol>
+      <symbol id="i-discover" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/></symbol>
+      <symbol id="i-library" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+      <symbol id="i-sources" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01M6 18h.01"/></symbol>
+      <symbol id="i-player" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="15" rx="2"/><path d="m17 2-5 5-5-5"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+      <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5M21 12a9 9 0 0 1-15 6.7L3 16M3 21v-5h5"/></symbol>
+      <symbol id="i-arrow-up-right" viewBox="0 0 24 24"><path d="M7 17 17 7M7 7h10v10"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path class="filled" d="M6 3l14 9-14 9V3z"/></symbol>
+      <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="top-bar">
+    <div class="brand"><svg class="icon"><use href="#i-film"/></svg><span>Movie Shelf</span></div>
+    <nav class="main-nav" aria-label="Main navigation">
+      <button type="button" data-page-link="discover" aria-current="page"><svg class="icon"><use href="#i-discover"/></svg><span>Discover</span></button>
+      <button type="button" data-page-link="library"><svg class="icon"><use href="#i-library"/></svg><span>Library</span></button>
+      <button type="button" data-page-link="sources"><svg class="icon"><use href="#i-sources"/></svg><span>Sources</span></button>
+      <button type="button" data-page-link="player"><svg class="icon"><use href="#i-player"/></svg><span>Now playing</span></button>
+    </nav>
+    <button type="button" class="sources-pill" data-page-link="sources"><span class="dot" aria-hidden="true"></span><span id="sources-status" role="status"></span></button>
+  </header>
+
+  <main class="viewer-content">
+    <section class="page-view page-discover" data-page="discover">
+      <div class="hero-backdrop" aria-hidden="true"><img id="hero-image" alt=""></div>
+      <div class="page-inner">
+        <header class="page-header">
+          <div><h1>Discover</h1><p id="catalog-status" class="muted" role="status">Loading libraries…</p></div>
+          <button id="refresh" type="button" class="button ghost"><svg class="icon"><use href="#i-refresh"/></svg>Refresh</button>
+        </header>
+        <div class="carousel" aria-roledescription="carousel" aria-label="Featured movies">
+          <ul id="discover-movies" class="carousel-track"></ul>
+        </div>
+        <div class="carousel-controls">
+          <div class="carousel-progress" aria-hidden="true"><span id="carousel-index">01</span><span class="track"><span id="carousel-bar"></span></span><span id="carousel-total">01</span></div>
+          <div class="carousel-arrows">
+            <button id="carousel-prev" type="button" class="icon-button" aria-label="Previous movie"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
+            <button id="carousel-next" type="button" class="icon-button" aria-label="Next movie"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
+          </div>
+        </div>
+        <div class="focus-bar">
+          <div><h2 id="focus-title"></h2><p id="focus-detail" class="muted"></p></div>
+          <div class="actions">
+            <button id="focus-play" type="button" class="button primary"><svg class="icon"><use href="#i-play"/></svg>Play movie</button>
+            <button id="focus-details" type="button" class="button secondary"><svg class="icon"><use href="#i-arrow-up-right"/></svg>Movie details</button>
+          </div>
+        </div>
       </div>
-    </aside>
-    <div class="viewer-content">
-    <section class="page-view" data-page="discover">
-      <header class="viewer-header"><div><span class="header-caption">Your connected movie library</span><h2>Discover</h2></div><button id="refresh" type="button">Refresh</button></header>
-      <p id="catalog-status" role="status">Loading libraries…</p>
-      <h2 class="section-heading">Start watching</h2>
-      <ul id="discover-movies" class="movie-grid" aria-label="Featured movies"></ul>
-      <button type="button" data-page-link="library" class="text-action">Browse the full library</button>
     </section>
-    <section class="page-view" data-page="library" hidden>
-      <header class="viewer-header"><div><span class="header-caption">Every movie from your connected sources</span><h2>Library</h2></div><div class="library-controls"><label for="search" class="visually-hidden">Search all libraries</label><input id="search" type="search" placeholder="Search all libraries"></div></header>
-      <h2 id="movies-heading" class="section-heading">All movies</h2>
-      <p id="library-status" role="status" hidden>No movies match your search.</p>
-      <ul id="movies" class="movie-grid" aria-label="Combined movie libraries"></ul>
+
+    <section class="page-view page-library" data-page="library" hidden>
+      <div class="page-inner">
+        <header class="page-header">
+          <h1>Library</h1>
+          <div class="library-controls"><label for="search" class="visually-hidden">Search all libraries</label><div class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Search your movies" autocomplete="off"></div></div>
+        </header>
+        <div id="filters" class="filters" aria-label="Filters">
+          <div class="filter-row" id="filter-attributes">
+            <div class="segmented" id="filter-type" role="group" aria-label="Type"></div>
+            <label class="dropdown" id="filter-watched-wrap"><span>Watched</span><select id="filter-watched"><option value="">Any</option><option value="unwatched">Unwatched</option><option value="watched">Watched</option></select></label>
+            <label class="dropdown" id="filter-year-wrap"><span>Year</span><select id="filter-year"></select></label>
+            <label class="dropdown" id="filter-studio-wrap"><span>Studio</span><select id="filter-studio"></select></label>
+            <span class="spacer"></span>
+            <label class="dropdown"><span>Sort</span><select id="sort"><option value="title">Title A–Z</option><option value="title-desc">Title Z–A</option><option value="year-desc">Newest first</option><option value="year">Oldest first</option><option value="watched">Most watched</option><option value="size">Largest file</option></select></label>
+          </div>
+          <div class="filter-row chips" id="filter-genres" role="group" aria-label="Genres"></div>
+          <div class="filter-row chips" id="filter-sources" role="group" aria-label="Sources"></div>
+        </div>
+        <div class="results-bar">
+          <div class="results-count"><h2 id="movies-heading">All movies</h2><div id="active-filters" class="active-filters"></div></div>
+          <button id="clear-filters" type="button" class="button ghost" hidden><svg class="icon"><use href="#i-x"/></svg>Clear filters</button>
+        </div>
+        <div id="library-status" class="empty-state" role="status" hidden>
+          <svg class="icon large"><use href="#i-search"/></svg>
+          <h2 id="library-status-title">No movies match your search.</h2>
+          <button id="clear-all" type="button" class="button secondary"><svg class="icon"><use href="#i-x"/></svg>Clear search and filters</button>
+        </div>
+        <ul id="movies" class="movie-grid" aria-label="Combined movie libraries"></ul>
+      </div>
     </section>
-    <section class="page-view" data-page="sources" hidden>
-      <header class="viewer-header"><div><span class="header-caption">This PC and other PCs</span><h2 id="sources-heading">Sources</h2></div></header>
-      <section id="first-run" class="setup-panel" hidden><h2>Choose where your movies are</h2><p>Add a server on another PC, or choose a movie folder on this PC. You can add more sources later.</p></section>
-      <p id="source-action-status" role="status"></p>
-      <ul id="sources-list" aria-label="Saved sources"></ul>
-      <div class="source-controls"><button id="add-server" type="button">Add server</button><button id="add-local" type="button">Add local folder</button></div>
+
+    <section class="page-view page-sources" data-page="sources" hidden>
+      <div class="page-inner">
+        <header class="page-header">
+          <h1 id="sources-heading">Sources</h1>
+          <div class="source-controls"><button id="add-local" type="button" class="button secondary"><svg class="icon"><use href="#i-folder"/></svg>Add local folder</button><button id="add-server" type="button" class="button primary"><svg class="icon"><use href="#i-plus"/></svg>Add server</button></div>
+        </header>
+        <section id="first-run" class="first-run" hidden>
+          <h2>Add your movies</h2>
+          <div class="first-run-options">
+            <div class="option-card"><span class="tile"><svg class="icon"><use href="#i-sources"/></svg></span><h3>On another PC</h3><p class="muted">Pair a PC running Movie Shelf Host.</p><button type="button" class="button primary js-add-server"><svg class="icon"><use href="#i-plus"/></svg>Add server</button></div>
+            <div class="option-card"><span class="tile"><svg class="icon"><use href="#i-folder"/></svg></span><h3>On this PC</h3><p class="muted">Pick a folder on this PC.</p><button type="button" class="button secondary js-add-local"><svg class="icon"><use href="#i-folder"/></svg>Add local folder</button></div>
+          </div>
+        </section>
+        <p id="source-action-status" class="status-line" role="status"></p>
+        <ul id="sources-list" aria-label="Saved sources"></ul>
+        <section class="movie-info" aria-labelledby="movie-info-heading">
+          <h2 id="movie-info-heading">Movie info</h2>
+          <div id="movie-database" class="info-card">
+            <span class="tile"><svg class="icon"><use href="#i-database"/></svg></span>
+            <div class="grow"><strong id="database-name">No movie database</strong><small id="database-detail" class="muted">Choose movies.db to add years, genres and play counts.</small></div>
+            <button id="pick-database" type="button" class="button secondary"><svg class="icon"><use href="#i-folder"/></svg><span id="pick-database-label">Choose file</span></button>
+          </div>
+        </section>
+      </div>
     </section>
-    <section class="page-view" data-page="player" hidden>
-      <header class="viewer-header"><div><span class="header-caption">Ready when you are</span><h2>Movie player</h2></div><button id="back-to-library" type="button">Back to library</button></header>
-      <section class="player-panel">
-        <div class="selection">
-          <div><span class="header-caption">Now selected</span><h2 id="selected-title">Select a movie</h2></div>
-          <label for="playback-source">Play from</label>
-          <select id="playback-source" aria-label="Playback source"></select>
+
+    <section class="page-view page-player" data-page="player" hidden>
+      <div class="preview-backdrop" aria-hidden="true"><img id="preview-backdrop" alt=""></div>
+      <div class="page-inner">
+        <button id="back-to-library" type="button" class="button ghost back-button"><svg class="icon"><use href="#i-chevron-left"/></svg><span id="back-label">Back to Library</span></button>
+        <div class="preview">
+          <div class="preview-artwork"><svg class="icon placeholder"><use href="#i-film"/></svg><img id="preview-poster" alt="" hidden></div>
+          <div class="preview-details">
+            <h1 id="selected-title">Select a movie</h1>
+            <ul id="movie-tags" class="tags" aria-label="Genres and type"></ul>
+            <dl id="movie-specs" class="specs"></dl>
+            <div id="movie-copies-wrap" class="copies"><h2 class="eyebrow">Copies</h2><ul id="movie-copies"></ul></div>
+            <div class="selection">
+              <label class="field"><span class="eyebrow">Play from</span><span class="select-box"><svg class="icon"><use href="#i-monitor"/></svg><select id="playback-source" aria-label="Playback source"></select></span></label>
+              <label class="field"><span class="eyebrow">Subtitles</span><span class="select-box"><svg class="icon"><use href="#i-film"/></svg><select id="subtitle-choice" aria-label="Subtitles"></select></span></label>
+            </div>
+            <div class="preview-actions">
+              <button id="watch-movie" type="button" class="button primary large"><svg class="icon"><use href="#i-play"/></svg>Play movie</button>
+              <p id="status" class="muted" role="status">Choose a movie from Discover or Library</p>
+              <button id="retry" type="button" class="button secondary" hidden><svg class="icon"><use href="#i-refresh"/></svg>Retry playback</button>
+            </div>
+            <p id="subtitle-status" class="muted" role="status"></p>
+            <input id="subtitles" type="file" accept=".srt,.vtt" class="visually-hidden" tabindex="-1" aria-hidden="true">
+          </div>
+        </div>
+      </div>
+      <div class="stage">
+        <div class="stage-top">
+          <button id="stop-playback" type="button" class="button secondary"><svg class="icon"><use href="#i-chevron-left"/></svg>Back</button>
+          <strong id="stage-title"></strong>
         </div>
         <video controls playsinline preload="none" aria-label="Selected movie"></video>
-        <div class="details">
-          <p id="status" role="status">Choose a movie from Discover or Library</p>
-          <button id="retry" type="button" hidden>Retry playback</button>
-          <label for="subtitles">External subtitles</label>
-          <input id="subtitles" type="file" accept=".srt,.vtt">
-        </div>
-        <p id="subtitle-status" role="status"></p>
-      </section>
+      </div>
     </section>
+
     <dialog id="server-dialog">
       <form id="server-form">
-        <h2>Add a server</h2>
-        <p>Open MovieShelfHost on the other PC and start sharing. Copy its address and pairing code here.</p>
-        <label for="server-name">Name, optional</label>
+        <header class="dialog-header"><h2>Add a server</h2><button id="close-server" type="button" class="icon-button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button></header>
+        <p class="muted">Enter the details shown in Movie Shelf Host.</p>
+        <label for="server-name">Name (optional)</label>
         <input id="server-name" type="text" maxlength="80" placeholder="Living room PC">
         <label for="server-address">Host address</label>
         <input id="server-address" type="text" inputmode="decimal" required placeholder="192.168.1.42">
@@ -74,10 +172,9 @@
         <label for="server-password">Host password</label>
         <input id="server-password" type="password" required autocomplete="off">
         <p id="server-error" role="alert"></p>
-        <div class="dialog-actions"><button id="cancel-server" type="button">Cancel</button><button id="save-server" type="submit">Add server</button></div>
+        <div class="dialog-actions"><button id="cancel-server" type="button" class="button ghost">Cancel</button><button id="save-server" type="submit" class="button primary"><svg class="icon"><use href="#i-plus"/></svg>Add server</button></div>
       </form>
     </dialog>
-    </div>
   </main>
 </body>
 </html>

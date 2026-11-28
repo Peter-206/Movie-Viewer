@@ -7,27 +7,26 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/host.js" defer></script>
 </head>
-<body>
+<body class="host">
   <main class="setup-page">
+    <div class="brand"><span>Movie Shelf Host</span></div>
     <h1>Share movies from this PC</h1>
-    <p>Choose the folder with your movies, then choose the address your other PCs will use. Keep this window open while sharing.</p>
-    <form id="host-form">
-      <label>Movie folder <button id="folder" type="button">Choose folder</button></label>
-      <output id="folder-name">No folder chosen</output>
-      <label for="address">This PC's address</label>
-      <select id="address"></select>
-      <label for="password">Create a password, at least 12 characters</label>
-      <input id="password" type="password" minlength="12" required autocomplete="new-password">
-      <button id="start" type="submit">Start sharing</button>
+    <form id="host-form" class="panel">
+      <div class="step"><span class="step-number">1</span><div class="step-body"><h2>Movie folder</h2><div class="inline"><button id="folder" type="button" class="button secondary">Choose folder</button><output id="folder-name" class="muted">No folder chosen</output></div></div></div>
+      <div class="step"><span class="step-number">2</span><div class="step-body"><h2><label for="address">This PC's address</label></h2><span class="select-box"><select id="address"></select></span></div></div>
+      <div class="step"><span class="step-number">3</span><div class="step-body"><h2><label for="password">Password</label></h2><input id="password" type="password" minlength="12" required autocomplete="new-password" placeholder="At least 12 characters"></div></div>
+      <button id="start" type="submit" class="button primary large">Start sharing</button>
     </form>
     <p id="host-status" role="status"></p>
     <section id="sharing" hidden>
-      <h2>Sharing is on</h2>
-      <p>On the viewer, choose Add server. Enter this address, your password, and this pairing code.</p>
-      <p>Address <strong id="share-address"></strong></p>
-      <p>Pairing code <strong id="share-code"></strong></p>
-      <p>Your password stays private. Only give it and the pairing code to people you want to let watch.</p>
-      <button id="stop" type="button">Stop sharing</button>
+      <span class="live-pill"><span class="dot"></span>Sharing is on</span>
+      <p class="muted">On the viewer, choose Add server and enter these with your password.</p>
+      <div class="share-card">
+        <div class="share-row"><div><span class="eyebrow">Address</span><strong id="share-address"></strong></div><button type="button" class="button secondary" data-copy="share-address">Copy</button></div>
+        <div class="share-row"><div><span class="eyebrow">Pairing code</span><strong id="share-code"></strong></div><button type="button" class="button secondary" data-copy="share-code">Copy</button></div>
+      </div>
+      <p class="notice">Keep this window open while sharing. If Windows asks, allow Movie Shelf through the firewall.</p>
+      <button id="stop" type="button" class="button danger">Stop sharing</button>
     </section>
   </main>
 </body>
