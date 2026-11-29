@@ -4,6 +4,8 @@
 const { spawn } = require("node:child_process");
 // Input: Node file API. Output: Temporary test directory. Goal: Isolate app settings. Description: No real viewer settings are changed.
 const { mkdtemp, mkdir, copyFile, rm, readFile, writeFile } = require("node:fs/promises");
+// Input: Node filesystem. Output: Existence check. Goal: Confirm files the host creates. Description: Synchronous and read only.
+const { existsSync } = require("node:fs");
 // Input: Node OS API. Output: Temporary directory root. Goal: Store disposable identities. Description: Deleted after the test.
 const { tmpdir } = require("node:os");
 // Input: Node path API. Output: Joined paths. Goal: Locate package and fixture. Description: Command line supplies the package root.
@@ -149,6 +151,12 @@ async function main() {
     await evaluate(viewerSocket, `window.shelfAPI.setup("add-remote", {name:"Test host",address:"127.0.0.1",code:${JSON.stringify(sharing.code)},password:"correct horse battery staple"})`);
     await evaluate(viewerSocket, `loadCatalogs()`);
     if (!(await evaluate(viewerSocket, `document.querySelectorAll("#movies button").length === 1 && !document.querySelector("video").hasAttribute("src")`))) throw new Error("Catalog did not load without movie bytes");
+    // Input: Host library after start. Output: Created database, prompt, metadata and a counted play. Goal: Prove movie info lives on the host with no setup. Description: The host seeds one row per movie.
+    if (!existsSync(join(workspace, "host-profile", "movies.db")) || !existsSync(join(workspace, "host-profile", "movies-db-prompt.md"))) throw new Error("Host did not create movies.db and its prompt");
+    const hostMetadata = await evaluate(viewerSocket, `fetch("/metadata").then((response) => response.json())`);
+    if (!hostMetadata.database || !hostMetadata.movies.some((movie) => movie.keys.includes("sample"))) throw new Error("Viewer did not load metadata from the host: " + JSON.stringify(hostMetadata));
+    const playCount = await evaluate(viewerSocket, `window.shelfAPI.setup("count-play", "sample")`);
+    if (playCount !== 1) throw new Error("Play was not counted on the host: " + JSON.stringify(playCount));
     // Input: Saved host and navigation buttons. Output: One visible destination. Goal: Prove the viewer no longer shows every section in one scroller. Description: Discover opens after the first source is added.
     if (!(await evaluate(viewerSocket, `document.querySelector('[data-page="discover"]').hidden === false && [...document.querySelectorAll('.page-view')].filter((page) => !page.hidden).length === 1`))) throw new Error("Discover did not open as a separate page");
     if (screenshotFolder) await captureScreenshot(viewerSocket, join(screenshotFolder, "discover.png"));

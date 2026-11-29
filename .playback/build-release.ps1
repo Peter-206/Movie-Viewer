@@ -51,6 +51,9 @@ if (Test-Path -LiteralPath $stagingFolder) {
 }
 Copy-Item -LiteralPath $appFolder -Destination $stagingFolder -Recurse
 Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination (Join-Path $stagingFolder 'README.md') -Force
+# Input: Built host. Output: Empty movies.db and movies-db-prompt.md beside MovieShelfHost.exe. Goal: Ship a ready-to-fill database. Description: Schema only; the host adds rows on first share.
+& (Join-Path $resourceFolder 'movie-playback-host.exe') --create-database (Join-Path $stagingFolder 'movies.db')
+if ($LASTEXITCODE -ne 0) { throw 'Empty movie database could not be created' }
 # Input: Project root. Output: Repository root. Goal: Include project licensing. Description: The playback folder is directly below the repository.
 $repositoryRoot = Split-Path -Parent $projectRoot
 Copy-Item -LiteralPath (Join-Path $repositoryRoot 'LICENSE') -Destination (Join-Path $stagingFolder 'PROJECT-LICENSE.txt') -Force

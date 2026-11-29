@@ -40,6 +40,7 @@ async function startSharing(event) {
     const result = await window.shelfAPI.setup("start-host", { folder: selectedFolder, address: addressInput.value, password: passwordInput.value });
     document.querySelector("#share-address").textContent = result.address;
     document.querySelector("#share-code").textContent = result.code;
+    document.querySelector("#share-database").textContent = result.database;
     passwordInput.value = "";
     sharing.hidden = false;
     hostForm.hidden = true;

@@ -1,3 +1,5 @@
+mod database;
+
 use std::{
     convert::Infallible,
     hash::{Hash, Hasher},
@@ -50,6 +52,8 @@ struct PlaybackSettings {
     token_path: PathBuf,
     // Input: Repeated --library arguments. Output: Library roots. Goal: Share a complete catalog. Description: Each root is scanned recursively at startup.
     library_paths: Vec<PathBuf>,
+    // Input: --database or none. Output: Optional SQLite path. Goal: Serve movie info. Description: Defaults to movies.db in the first library folder.
+    database_path: Option<PathBuf>,
 }
 
 struct SharedMedia {
@@ -76,12 +80,21 @@ struct SharedCatalog {
     json: Bytes,
     // Input: Registered file metadata. Output: Catalog fingerprint. Goal: Reject stale media IDs after a changed scan. Description: Stable across restarts with matching files.
     version: u64,
+    // Input: Startup database. Output: Metadata and play counting. Goal: Keep movie info on the host. Description: Created at startup when missing.
+    database: database::MovieDatabase,
 }
 
 // Input: Host command line. Output: Bound TLS server or startup error. Goal: Share movie folders. Description: Loads credentials and runs the connection loop.
 #[tokio::main]
 async fn main() -> Result<(), StartupError> {
     // Input: Process command line. Output: Validated option paths and address. Goal: Select inputs. Description: Required credentials and libraries.
+    // Input: --create-database FILE. Output: Empty database and prompt, then exit. Goal: Let the release build ship a ready-to-fill movies.db. Description: Starts no server.
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().as_deref() == Some(std::ffi::OsStr::new("--create-database")) {
+        let path = arguments.next().ok_or("Usage: movie-playback-host --create-database FILE")?;
+        database::create_empty(std::path::Path::new(&path))?;
+        return Ok(());
+    }
     let settings = read_settings()?;
     // Input: Certificate path. Output: Certificate list. Goal: Present peer identity. Description: PEM certificate chain ordered leaf first.
     let certificates =
@@ -184,11 +197,23 @@ async fn main() -> Result<(), StartupError> {
     let version = version_hasher.finish();
     // Input: Snapshot entries and version. Output: Catalog JSON. Goal: Send titles without video bytes. Description: IDs include the scan fingerprint.
     let json = catalog_json(&entries, version);
+    // Input: --database or the first library folder. Output: Database path. Goal: Keep movie info next to the movies. Description: The file and its LLM prompt are created when missing.
+    let database_path = match settings.database_path {
+        Some(path) => path,
+        None => settings.library_paths[0].join("movies.db"),
+    };
+    // entry. Input: Scanned movie. Output: Title, file and poster. Goal: Seed a new database. Description: Ignored when the file already exists.
+    let starter_rows: Vec<_> = entries
+        .iter()
+        .map(|entry| (display_title(&entry.path).to_string(), entry.path.clone(), entry.poster_path.clone()))
+        .collect();
+    let database = database::MovieDatabase::open_or_create(database_path, &starter_rows)?;
     // Input: Media records and JSON. Output: Shared catalog. Goal: Serve concurrent readers. Description: Both fields remain immutable until restart.
     let catalog = Arc::new(SharedCatalog {
         entries,
         json: Bytes::from(json),
         version,
+        database,
     });
     // Input: Selected bind address. Output: TCP listener. Goal: Receive playback requests. Description: An explicit non-loopback address enables LAN use.
     let listener = TcpListener::bind(settings.bind_address).await?;
@@ -225,6 +250,8 @@ fn read_settings() -> Result<PlaybackSettings, StartupError> {
     let mut token_path = None;
     // Input: Repeated --library flags. Output: Paths to scan. Goal: Register multiple roots. Description: The scanner does not modify their contents.
     let mut library_paths = Vec::new();
+    // Input: --database. Output: Optional SQLite path. Goal: Override the default location. Description: Defaults to movies.db in the first library.
+    let mut database_path = None;
     // Input: Argument iterator. Output: One option name. Goal: Select the receiving field. Description: Every flag consumes a value.
     while let Some(option) = arguments.next() {
         // Input: Argument iterator. Output: Option value. Goal: Preserve the native path representation. Description: The item immediately after the option.
@@ -241,7 +268,8 @@ fn read_settings() -> Result<PlaybackSettings, StartupError> {
             Some("--cert") => &mut certificate_path,
             Some("--key") => &mut private_key_path,
             Some("--token-file") => &mut token_path,
-            _ => return Err("Usage: movie-playback-host [--bind IP:PORT] --cert CERT --key KEY --token-file TOKEN --library FOLDER [--library FOLDER ...]".into()),
+            Some("--database") => &mut database_path,
+            _ => return Err("Usage: movie-playback-host [--bind IP:PORT] --cert CERT --key KEY --token-file TOKEN [--database FILE] --library FOLDER [--library FOLDER ...]".into()),
         };
         if destination.replace(value).is_some() {
             return Err("Playback host options may only be supplied once.".into());
@@ -257,7 +285,8 @@ fn read_settings() -> Result<PlaybackSettings, StartupError> {
         certificate_path: certificate_path.ok_or("Missing --cert.")?.into(),
         private_key_path: private_key_path.ok_or("Missing --key.")?.into(),
         token_path: token_path.ok_or("Missing --token-file.")?.into(),
-        library_paths,
+        database_path: database_path.map(PathBuf::from),
+        library_paths: if library_paths.is_empty() { return Err("Missing --library.".into()) } else { library_paths },
     })
 }
 
@@ -316,6 +345,18 @@ fn playback_response(body: PlaybackBody, status: StatusCode) -> Response<Playbac
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
+    response
+}
+
+// Input: JSON text and HEAD flag. Output: 200 JSON response. Goal: Share one JSON response shape. Description: HEAD keeps the length but sends no body.
+// json. Input: Serialized JSON. Output: Body bytes. Goal: Return data. Description: Already valid UTF-8 JSON.
+// is_head. Input: Request method check. Output: Whether to omit the body. Goal: Honor HEAD. Description: True for HEAD requests.
+fn json_response(json: String, is_head: bool) -> Response<PlaybackBody> {
+    let length = json.len();
+    let body = if is_head { empty_body() } else { Full::new(Bytes::from(json)).map_err(|never| match never {}).boxed_unsync() };
+    let mut response = playback_response(body, StatusCode::OK);
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     response
 }
 
@@ -409,6 +450,20 @@ fn escape_json(title: &str) -> String {
     escaped
 }
 
+// Input: Movie file path. Output: Display title. Goal: Show useful library names without exposing folders. Description: movie.mkv takes its enclosing folder name; otherwise the filename stem, or Movie when not Unicode.
+// path. Input: Registered movie file. Output: Name source. Goal: Title the catalog row. Description: Only the last one or two segments are used.
+fn display_title(path: &std::path::Path) -> &str {
+    let file_stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Movie");
+    if file_stem.eq_ignore_ascii_case("movie") {
+        path.parent()
+            .and_then(std::path::Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or(file_stem)
+    } else {
+        file_stem
+    }
+}
+
 // Input: Registered movie entries and catalog version. Output: JSON catalog bytes. Goal: Browse without requesting media. Description: IDs invalidate when the scanned assets change.
 // entries. Input: Startup media snapshot. Output: One row per movie file. Goal: Include full registered libraries. Description: Duplicate titles remain separate entries.
 // version. Input: Hashed catalog metadata. Output: Media ID prefix. Goal: Detect stale selections after rescan. Description: Stable when the same files are registered again.
@@ -421,23 +476,7 @@ fn catalog_json(entries: &[SharedMedia], version: u64) -> String {
         if index > 0 {
             json.push(',');
         }
-        // Input: Filename stem. Output: Display title. Goal: Avoid exposing local folder paths. Description: Falls back to Movie when Unicode conversion fails.
-        let file_stem = entry
-            .path
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("Movie");
-        // Input: Generic media filename or descriptive stem. Output: Display title. Goal: Show useful library names. Description: movie.mkv takes its enclosing folder name.
-        let title = if file_stem.eq_ignore_ascii_case("movie") {
-            entry
-                .path
-                .parent()
-                .and_then(std::path::Path::file_name)
-                .and_then(std::ffi::OsStr::to_str)
-                .unwrap_or(file_stem)
-        } else {
-            file_stem
-        };
+        let title = display_title(&entry.path);
         json.push_str(&format!(
             "{{\"id\":\"{version}-{index}\",\"title\":\"{}\",\"bytes\":{},\"poster\":{}}}",
             escape_json(title),
@@ -470,8 +509,15 @@ async fn serve_media(
                 None
             }
         });
+    // Input: /play/<id>,<id>... route. Output: Row IDs to count, or None. Goal: Count one play on this host's database. Description: 1 to 64 positive decimal IDs.
+    let play_ids = route.strip_prefix("/play/").and_then(|list| {
+        let ids: Option<Vec<i64>> = list.split(',').map(|id| parse_offset(id).and_then(|id| i64::try_from(id).ok())).collect();
+        ids.filter(|ids| (1..=database::MAX_PLAY_IDS).contains(&ids.len()))
+    });
     if request.uri().query().is_some()
         || (route != "/catalog"
+            && route != "/metadata"
+            && play_ids.is_none()
             && media_index
                 .and_then(|index| catalog.entries.get(index))
                 .is_none())
@@ -497,6 +543,20 @@ async fn serve_media(
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return Ok(response);
     }
+    if let Some(ids) = play_ids {
+        if request.method() != Method::POST {
+            let mut response = playback_response(empty_body(), StatusCode::METHOD_NOT_ALLOWED);
+            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("POST"));
+            return Ok(response);
+        }
+        // Input: Row IDs. Output: Highest new count or an error. Goal: Write off the async threads. Description: SQLite calls block.
+        let shared = Arc::clone(&catalog);
+        let counted = tokio::task::spawn_blocking(move || shared.database.count_play(&ids)).await;
+        return Ok(match counted {
+            Ok(Ok(count)) => json_response(format!("{{\"count\":{}}}", count.map_or("null".to_string(), |count| count.to_string())), false),
+            _ => playback_response(empty_body(), StatusCode::SERVICE_UNAVAILABLE),
+        });
+    }
     // Input: HTTP method. Output: Metadata-only flag. Goal: Honor standard HEAD semantics. Description: HEAD returns full metadata without media bytes.
     let is_head = request.method() == Method::HEAD;
     if !is_head && request.method() != Method::GET {
@@ -506,6 +566,15 @@ async fn serve_media(
             .headers_mut()
             .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
         return Ok(response);
+    }
+    if route == "/metadata" {
+        // Input: Database file. Output: Fresh rows with current play counts. Goal: Serve movie info. Description: Read on each request so edits show after Refresh.
+        let shared = Arc::clone(&catalog);
+        let metadata = tokio::task::spawn_blocking(move || shared.database.metadata_json()).await;
+        return Ok(match metadata {
+            Ok(Ok(json)) => json_response(json, is_head),
+            _ => playback_response(empty_body(), StatusCode::SERVICE_UNAVAILABLE),
+        });
     }
     if route == "/catalog" {
         // Input: Catalog snapshot. Output: JSON or empty HEAD response. Goal: Load movie names without media bytes. Description: Authenticated and private like streams.

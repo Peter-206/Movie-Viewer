@@ -349,8 +349,10 @@ async function startHost(settings) {
   await writeFile(tokenPath, passwordToken(settings.password), { mode: 0o600 });
   // Input: Packaged host binary and setup paths. Output: Running sharing process. Goal: Serve this library. Description: The UI owns the child lifecycle.
   const executable = join(process.resourcesPath, "movie-playback-host.exe");
+  // Input: Packaged app folder. Output: movies.db path. Goal: Use the empty database shipped beside MovieShelfHost.exe. Description: Test profiles and development runs use the profile folder instead.
+  const databaseFile = join(app.isPackaged && !process.env.MOVIE_SHELF_PROFILE ? dirname(process.execPath) : app.getPath("userData"), "movies.db");
   // Input: Host executable and validated paths. Output: Child process. Goal: Start LAN sharing. Description: The host binds the selected IP on port 8443.
-  const child = spawn(executable, ["--bind", `${settings.address}:8443`, "--cert", certificatePath, "--key", keyPath, "--token-file", tokenPath, "--library", settings.folder], { windowsHide: true });
+  const child = spawn(executable, ["--bind", `${settings.address}:8443`, "--cert", certificatePath, "--key", keyPath, "--token-file", tokenPath, "--database", databaseFile, "--library", settings.folder], { windowsHide: true });
   hostProcess = child;
   child.once("exit", () => { if (hostProcess === child) hostProcess = null; });
   await new Promise((resolve, reject) => {
@@ -366,7 +368,7 @@ async function startHost(settings) {
   const certificateText = await readFile(certificatePath, "utf8");
   // Input: PEM body. Output: Certificate bytes. Goal: Match the viewer fingerprint. Description: Headers and whitespace are removed.
   const certificate = Buffer.from(certificateText.replace(/-----[^-]+-----/g, "").replace(/\s/g, ""), "base64");
-  return { address: settings.address, folder: settings.folder, code: pairingCode(certificate) };
+  return { address: settings.address, folder: settings.folder, code: pairingCode(certificate), database: databaseFile };
 }
 
 // Input: Pairing form. Output: Saved remote source. Goal: Add another PC without moving files. Description: Certificate code is checked before the password-derived token is sent.
@@ -406,6 +408,65 @@ async function addLocalSource() {
   sources.push({ type: "local", name: `This PC, ${basename(folder)}`, folder });
   await saveSources();
   return true;
+}
+
+// Input: Last /metadata merge. Output: Movie groups with the database rows behind them. Goal: Send each play to the databases that hold that movie. Description: Rebuilt on every metadata load.
+let metadataGroups = [];
+
+// Input: Remote source, host path and method. Output: Parsed JSON or null. Goal: Call the host's small JSON routes. Description: Uses the same pinned, authenticated connection as media; bodies over 32 MiB are refused.
+// source. Input: Saved remote source. Output: Host to contact. Goal: Reuse its certificate and token. Description: Never exposed to the renderer.
+// hostPath. Input: /metadata or /play/<ids>. Output: Upstream route. Goal: Select the operation. Description: Built only in this process.
+// method. Input: GET or POST. Output: HTTP method. Goal: Read or count. Description: POST sends no body.
+async function fetchHostJson(source, hostPath, method = "GET") {
+  const response = await forwardMedia(new Request(`https://local${hostPath}`, { method }), source, hostPath);
+  if (response.status !== 200 || Number(response.headers.get("content-length")) > 32 * 1024 * 1024) { await response.body?.cancel(); return null; }
+  try { return JSON.parse(await response.text()); } catch { return null; }
+}
+
+// Input: Local database and every remote host. Output: { database, movies } for the renderer. Goal: Show movie info kept on the servers. Description: Rows are merged in source order (local first); unreachable hosts are skipped.
+async function loadAllMetadata() {
+  // Input: Each source. Output: Rows tagged with where they came from, plus a label. Goal: Merge everything at once. Description: Per-source arrays keep the order stable.
+  const perSource = [];
+  if (databasePath) {
+    try { const local = movieDatabase.readRows(databasePath); perSource.push({ label: local.name, rows: local.rows.map((row) => ({ ...row, source: "local" })) }); } catch { /* A missing local database is skipped. */ }
+  }
+  perSource.push(...await Promise.all(sources.map(async (source, index) => {
+    if (source.type !== "remote") return null;
+    const body = await fetchHostJson(source, "/metadata").catch(() => null);
+    if (!body || !Array.isArray(body.rows)) return null;
+    // row. Input: Host row. Output: Checked row. Goal: Never trust field types from the network. Description: Bad IDs drop the row; strings are capped.
+    const rows = body.rows.slice(0, 50000).filter((row) => Number.isSafeInteger(row?.id) && row.id > 0).map((row) => ({
+      source: index, id: row.id, title: String(row.title ?? "").slice(0, 300), folder: String(row.folder ?? "").slice(0, 300),
+      year: Number.isSafeInteger(row.year) ? row.year : null, studio: String(row.studio ?? "").slice(0, 200), presentation: String(row.presentation ?? "").slice(0, 40),
+      watchCount: Number.isSafeInteger(row.watchCount) ? row.watchCount : 0, genres: Array.isArray(row.genres) ? row.genres.slice(0, 20).map((genre) => String(genre).slice(0, 60)) : [],
+    }));
+    return { label: `${String(body.database ?? "movies.db").slice(0, 80)} on ${source.name}`, rows };
+  })));
+  const loaded = perSource.filter(Boolean);
+  metadataGroups = movieDatabase.mergeRows(loaded.flatMap((entry) => entry.rows));
+  const name = loaded.length === 1 ? loaded[0].label : `${loaded.length} databases`;
+  // rows. Input: Group database rows. Output: Removed from the renderer copy. Goal: Keep row IDs in the main process. Description: The rest is display data.
+  return { database: loaded.length ? movieDatabase.summarize(name, metadataGroups) : null, movies: metadataGroups.map(({ rows, ...info }) => info) };
+}
+
+// Input: Movie key from the renderer. Output: Highest new play count or null. Goal: Count a play everywhere that movie is listed. Description: Local rows update the local file; remote rows go to their host as /play/<ids>.
+// key. Input: Normalized title or folder key. Output: Group to count. Goal: Select the movie. Description: Unknown keys count nothing.
+async function countPlayEverywhere(key) {
+  const group = metadataGroups.find((entry) => entry.keys.includes(key));
+  if (!group) return null;
+  // Input: Group rows. Output: Row IDs per source. Goal: One request per database. Description: Source is "local" or a source index.
+  const bySource = new Map();
+  for (const row of group.rows) bySource.set(row.source, [...(bySource.get(row.source) || []), row.id]);
+  const counts = await Promise.all([...bySource].map(async ([source, ids]) => {
+    try {
+      if (source === "local") return databasePath ? movieDatabase.countPlayIds(databasePath, ids) : null;
+      if (sources[source]?.type !== "remote") return null;
+      const body = await fetchHostJson(sources[source], `/play/${ids.slice(0, 64).join(",")}`, "POST");
+      return Number.isSafeInteger(body?.count) ? body.count : null;
+    } catch { return null; }
+  }));
+  const valid = counts.filter((count) => typeof count === "number");
+  return valid.length ? Math.max(...valid) : null;
 }
 
 // Input: URI and method from the isolated player session. Output: Local asset, media stream, or error.
@@ -470,9 +531,7 @@ async function routePlayerRequest(bridgeRequest) {
     } catch { return new Response(null, { status: 404 }); }
   }
   if (bridgeRequest.url === `${playerOrigin}/metadata`) {
-    // Input: Selected database. Output: Read-only metadata. Goal: Keep browsing available if the database is missing. Description: Invalid or unavailable databases produce an empty result.
-    let metadata = { database: null, movies: [] };
-    try { if (databasePath) metadata = movieDatabase.readMetadata(databasePath); } catch { /* Missing databases are treated as unavailable. */ }
+    const metadata = await loadAllMetadata();
     return new Response(bridgeRequest.method === "HEAD" ? null : JSON.stringify(metadata), { headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" } });
   }
   if (bridgeRequest.url === `${playerOrigin}/sources`) {
@@ -530,7 +589,7 @@ async function openPlayer() {
     }
     if (!hostMode && action === "count-play") {
       if (typeof payload !== "string" || payload.length > 200) throw new Error("Invalid movie key.");
-      return databasePath ? movieDatabase.countPlay(databasePath, payload) : null;
+      return countPlayEverywhere(payload);
     }
     // Input: Short pairing text. Output: System clipboard. Goal: Copy host details. Description: Renderer clipboard permission stays denied.
     if (action === "copy") { if (typeof payload !== "string" || payload.length > 200) throw new Error("Invalid copy request."); clipboard.writeText(payload); return true; }

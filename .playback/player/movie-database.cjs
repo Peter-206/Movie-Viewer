@@ -31,79 +31,91 @@ function openDatabase(databasePath, readOnly = true) {
 // Input: Movie title. Output: Normalized matching key. Goal: Match the renderer. Description: Unicode letters and digits are retained.
 // title. Input: Title string. Output: Normalized key. Goal: Match catalog records. Description: Uses the renderer normalization exactly.
 function movieTitleKey(title) { return title.normalize("NFKD").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(); }
-// Input: Database movie row. Output: Distinct title and folder keys. Goal: Match names from either source. Description: Handles both Windows separators and malformed drive prefixes.
-// row. Input: SQLite movie row. Output: Key array. Goal: Identify a movie. Description: Empty keys are omitted.
-function rowKeys(row) {
-  // Input: Stored folder path. Output: Final folder segment. Goal: Match migrated libraries. Description: Both slash styles and leading drives are handled.
-  const folder = String(row.folder_path || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/^[a-z]:/i, "");
-  return [...new Set([movieTitleKey(String(row.title || "")), movieTitleKey(folder)].filter(Boolean))];
-}
-// Input: Database path. Output: Merged metadata and counts. Goal: Supply the viewer without writes. Description: Connected rows sharing any key become one entry.
-// databasePath. Input: Selected database path. Output: Metadata object. Goal: Read the catalogue. Description: The connection is read only.
-function readMetadata(databasePath) {
-  // Input: Selected database. Output: Read-only connection. Goal: Avoid changing the file. Description: Schema validation occurs first.
+// Input: Stored folder path. Output: Final folder segment. Goal: Match migrated libraries without exposing paths. Description: Same rules as folder_name in the Rust host.
+// folderPath. Input: Text such as E:/Movies/Up or F:Up. Output: Folder name. Goal: Identify the movie folder. Description: Trailing separators and a drive prefix are removed.
+function folderName(folderPath) { return String(folderPath || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop().replace(/^[a-z]:/i, ""); }
+// Input: Movie row with title and folder name. Output: Distinct title and folder keys. Goal: Match names from either source. Description: Empty keys are omitted.
+// row. Input: { title, folder }. Output: Key array. Goal: Identify a movie. Description: folder is already reduced to its last segment.
+function rowKeys(row) { return [...new Set([movieTitleKey(String(row.title || "")), movieTitleKey(String(row.folder || ""))].filter(Boolean))]; }
+// Input: Database path. Output: File name and plain rows. Goal: Read a local database in the same shape the host's /metadata sends. Description: Read only.
+// databasePath. Input: Selected database path. Output: { name, rows }. Goal: Feed mergeRows. Description: Folder paths are reduced to names.
+function readRows(databasePath) {
   const database = openDatabase(databasePath);
   try {
-    // Input: Movie and genre tables. Output: Movie rows with their genres. Goal: Combine drive copies. Description: Ordered IDs define first values.
-    const rows = database.prepare("SELECT m.*, g.name AS genre FROM movies m LEFT JOIN movie_genres mg ON mg.movie_id=m.id LEFT JOIN genres g ON g.id=mg.genre_id ORDER BY m.id").all();
-    // Input: Joined rows. Output: Connected movie groups. Goal: Merge shared keys transitively. Description: Each row can join multiple existing groups.
-    const groups = [];
-    // row. Input: Joined database rows. Output: One merged group update. Goal: Preserve all metadata. Description: Genre duplicates are removed later.
-    for (const row of rows) {
-      // Input: Current movie. Output: Normalized keys. Goal: Find related groups. Description: Both title and folder are considered.
-      const keys = rowKeys(row);
-      // Input: Current groups and keys. Output: Related groups. Goal: Join transitive matches. Description: Overlapping groups are combined.
-      const matches = groups.filter((group) => keys.some((key) => group.keys.includes(key)));
-      // Input: First related group or row. Output: Target group. Goal: Retain first nonempty values. Description: New groups start with empty metadata.
-      const target = matches[0] || { keys: [], title: row.title, year: null, genres: [], studio: "", presentation: "", watchCount: 0 };
-      if (!matches.length) groups.push(target);
-      // group. Input: Additional related groups and current row. Output: Combined fields. Goal: Merge overlapping components. Description: Existing groups precede the current row.
-      for (const group of [...matches.slice(1), { keys, year: row.year, genres: row.genre ? [row.genre] : [], studio: row.studio, presentation: row.presentation, watchCount: row.watch_count }]) {
-        target.keys = [...new Set([...target.keys, ...group.keys])];
-        target.genres = [...new Set([...target.genres, ...group.genres])];
-        if (target.year == null && group.year != null) target.year = group.year;
-        if (!target.studio && group.studio) target.studio = group.studio;
-        if (!target.presentation && group.presentation) target.presentation = group.presentation;
-        target.watchCount = Math.max(target.watchCount, Number(group.watchCount) || 0);
-        if (group !== target && groups.includes(group)) groups.splice(groups.indexOf(group), 1);
-      }
+    // Input: Genre tables. Output: Genre names per movie. Goal: Attach genres. Description: Sorted by name.
+    const genres = new Map();
+    for (const link of database.prepare("SELECT mg.movie_id AS id, g.name FROM movie_genres mg JOIN genres g ON g.id = mg.genre_id ORDER BY g.name").all()) {
+      if (link.name) genres.set(link.id, [...(genres.get(link.id) || []), link.name]);
     }
-    groups.forEach((group) => group.genres.sort());
-    return { database: { name: path.basename(databasePath), titles: groups.length, withGenres: groups.filter((group) => group.genres.length).length, withYear: groups.filter((group) => group.year != null).length }, movies: groups };
+    // row. Input: Movie row. Output: Plain row. Goal: Match the host format. Description: Missing values become empty or null.
+    const rows = database.prepare("SELECT id, title, folder_path, year, studio, presentation, watch_count FROM movies ORDER BY id").all().map((row) => ({
+      id: row.id, title: String(row.title || ""), folder: folderName(row.folder_path), year: row.year == null ? null : Number(row.year) || null,
+      studio: String(row.studio || ""), presentation: String(row.presentation || ""), watchCount: Number(row.watch_count) || 0, genres: genres.get(row.id) || [],
+    }));
+    return { name: path.basename(databasePath), rows };
   } finally { database.close(); }
 }
-// Input: Database path and normalized key. Output: Maximum updated play count or null. Goal: Update every matching drive copy. Description: A one-time exclusive backup precedes a transaction.
+// Input: Rows from any number of databases, each tagged with source. Output: One entry per movie. Goal: Merge drive copies and servers. Description: Rows sharing any key join transitively; first nonempty values win and the highest play count is kept.
+// rows. Input: [{ source, id, title, folder, year, studio, presentation, watchCount, genres }]. Output: Groups with keys, info and the rows they came from. Goal: Show one card per movie and know where to count plays. Description: Order decides which value wins.
+function mergeRows(rows) {
+  const groups = [];
+  for (const row of rows) {
+    // Input: Current row. Output: Normalized keys. Goal: Find related groups. Description: Title and folder.
+    const keys = rowKeys(row);
+    const matches = groups.filter((group) => keys.some((key) => group.keys.includes(key)));
+    const target = matches[0] || { keys: [], title: row.title, year: null, genres: [], studio: "", presentation: "", watchCount: 0, rows: [] };
+    if (!matches.length) groups.push(target);
+    // group. Input: Other matching groups and the current row. Output: Combined fields. Goal: Merge overlapping groups. Description: Merged groups are removed.
+    for (const group of [...matches.slice(1), { keys, year: row.year, genres: row.genres || [], studio: row.studio, presentation: row.presentation, watchCount: row.watchCount, rows: [{ source: row.source, id: row.id }] }]) {
+      target.keys = [...new Set([...target.keys, ...group.keys])];
+      target.genres = [...new Set([...target.genres, ...group.genres])];
+      target.rows = [...target.rows, ...group.rows];
+      if (target.year == null && group.year != null) target.year = group.year;
+      if (!target.studio && group.studio) target.studio = group.studio;
+      if (!target.presentation && group.presentation) target.presentation = group.presentation;
+      target.watchCount = Math.max(target.watchCount, Number(group.watchCount) || 0);
+      if (group !== target && groups.includes(group)) groups.splice(groups.indexOf(group), 1);
+    }
+  }
+  groups.forEach((group) => group.genres.sort());
+  return groups;
+}
+// Input: Database label and merged groups. Output: Movie info card numbers. Goal: Show what the data covers. Description: Counts merged titles.
+// name. Input: Display label. Output: Card heading. Goal: Name the source. Description: File name or a count of databases.
+// groups. Input: mergeRows result. Output: Totals. Goal: Summarize coverage. Description: No paths.
+function summarize(name, groups) { return { name, titles: groups.length, withGenres: groups.filter((group) => group.genres.length).length, withYear: groups.filter((group) => group.year != null).length }; }
+// Input: Database path. Output: Merged metadata and counts. Goal: Read one local database. Description: Rows are tagged with source "local".
+// databasePath. Input: Selected database path. Output: { database, movies }. Goal: Validate and preview a file. Description: Read only.
+function readMetadata(databasePath) {
+  const { name, rows } = readRows(databasePath);
+  const movies = mergeRows(rows.map((row) => ({ ...row, source: "local" })));
+  return { database: summarize(name, movies), movies };
+}
+// Input: Database path and row IDs. Output: Highest new play count, or null if none exist. Goal: Count one play on every copy. Description: A one-time exclusive backup precedes a single transaction.
 // databasePath. Input: Selected database path. Output: Updated file. Goal: Persist plays. Description: Existing backups are preserved.
-// key. Input: Renderer key. Output: Matching rows. Goal: Select movies by name. Description: Paths are never compared.
-function countPlay(databasePath, key) {
-  // Input: Selected database. Output: Writable connection. Goal: Update existing rows. Description: Schema is validated before writing.
+// ids. Input: Row IDs of one movie. Output: Rows to update. Goal: Keep copies in sync. Description: Missing IDs are ignored.
+function countPlayIds(databasePath, ids) {
   const database = openDatabase(databasePath, false);
   try {
-    // Input: All movie names. Output: Matching row IDs. Goal: Update every drive copy. Description: The same normalization is used for reads.
-    // Input: All movie names. Output: Rows with their keys. Goal: Match the merged metadata entry. Description: Keys are computed once.
-    const rows = database.prepare("SELECT id, title, folder_path FROM movies").all().map((row) => ({ id: row.id, keys: rowKeys(row) }));
-    // Input: Requested key. Output: Every key connected to it. Goal: Include copies merged through a shared folder or title, as readMetadata does. Description: Grows until no new row joins.
-    const connected = new Set([key]);
-    let matching = [];
-    for (let previous = -1; matching.length !== previous;) {
-      previous = matching.length;
-      matching = rows.filter((row) => row.keys.some((rowKey) => connected.has(rowKey)));
-      for (const row of matching) for (const rowKey of row.keys) connected.add(rowKey);
-    }
-    if (!matching.length) return null;
     if (!backedUp.has(databasePath)) {
       try { fs.copyFileSync(databasePath, `${databasePath}.before-movie-shelf-plays`, fs.constants.COPYFILE_EXCL); } catch (error) { if (error.code !== "EEXIST") throw error; }
       backedUp.add(databasePath);
     }
     database.exec("BEGIN IMMEDIATE");
     try {
-      // Input: Matching IDs. Output: Incremented play counts. Goal: Keep copies in sync. Description: All updates share one transaction.
       const update = database.prepare("UPDATE movies SET watch_count = COALESCE(watch_count, 0) + 1 WHERE id = ? RETURNING watch_count");
-      // Input: Updated rows. Output: Highest play count. Goal: Match merged metadata. Description: The maximum represents the combined entry.
-      const counts = matching.map((row) => Number(update.get(row.id).watch_count));
+      // id. Input: Requested row. Output: New count or nothing. Goal: Track the highest. Description: Unknown IDs return no row.
+      const counts = ids.map((id) => update.get(id)).filter(Boolean).map((row) => Number(row.watch_count));
       database.exec("COMMIT");
-      return Math.max(...counts);
+      return counts.length ? Math.max(...counts) : null;
     } catch (error) { database.exec("ROLLBACK"); throw error; }
   } finally { database.close(); }
 }
-module.exports = { openDatabase, readMetadata, countPlay, movieTitleKey };
+// Input: Database path and normalized key. Output: Highest updated play count or null. Goal: Count by name when the row IDs are unknown. Description: Includes copies connected through shared keys.
+// databasePath. Input: Selected database path. Output: Updated file. Goal: Persist plays. Description: Delegates the write to countPlayIds.
+// key. Input: Renderer key. Output: Matching rows. Goal: Select movies by name. Description: Paths are never compared.
+function countPlay(databasePath, key) {
+  const group = readMetadata(databasePath).movies.find((movie) => movie.keys.includes(key));
+  return group ? countPlayIds(databasePath, group.rows.map((row) => row.id)) : null;
+}
+module.exports = { openDatabase, readRows, mergeRows, summarize, readMetadata, countPlayIds, countPlay, movieTitleKey };

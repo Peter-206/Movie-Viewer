@@ -30,6 +30,6 @@ Extract the ZIP and keep its `MovieShelf` folder together. Both `MovieShelfHost.
 
 The build needs Git for Windows in its default location for the OpenSSL helper and license. A custom installation can be selected with `-OpenSslBin`. The expected license location is `../share/licenses/openssl/LICENSE` relative to that bin directory.
 
-Check that the archive contains no movies, artwork, private settings, TLS keys, credentials, databases or developer dependency folders. Test the extracted package using [CONTRIBUTING.md](CONTRIBUTING.md). End users need neither Rust nor Node.js installed.
+Check that the archive contains no movies, artwork, private settings, TLS keys, credentials, filled databases or developer dependency folders. The only database should be the empty `movies.db` beside `MovieShelfHost.exe`. Test the extracted package using [CONTRIBUTING.md](CONTRIBUTING.md). End users need neither Rust nor Node.js installed.
 
 Release builds are currently unsigned. Code signing and automatic updates are not configured.
