@@ -1,8 +1,0 @@
-[package]
-name = "library-names"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
-description = "Checks and fixes Movie Shelf library naming: Title folder, movie.<ext>, movie.srt, cover.jpg"
-
-[dependencies]

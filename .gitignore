@@ -68,3 +68,8 @@ Thumbs.db
 /.playback/tv/**/*.keystore
 /.playback/tv/**/*.apk
 /.playback/tv/.kotlin/
+
+# Personal notes and tools, kept locally
+/future implementaions/
+/.playback/verification/lessons.md
+/.playback/tools/
