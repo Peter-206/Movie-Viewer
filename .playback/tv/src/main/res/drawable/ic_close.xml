@@ -1,0 +1,6 @@
+<!-- Input: 24-unit icon geometry. Output: Tintable vector. Goal: Draw the close icon without dependencies. Description: Scales to the control's assigned size. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M5,5L19,19 M19,5L5,19" android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

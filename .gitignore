@@ -60,3 +60,11 @@ dist/
 .build*/
 Thumbs.db
 .DS_Store
+
+/.playback/tv/**/build/
+/.playback/tv/.gradle/
+/.playback/tv/local.properties
+/.playback/tv/**/*.jks
+/.playback/tv/**/*.keystore
+/.playback/tv/**/*.apk
+/.playback/tv/.kotlin/

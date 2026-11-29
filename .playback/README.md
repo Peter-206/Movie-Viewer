@@ -36,4 +36,6 @@ Use **Discover** for a short poster shelf and **Library** to search every movie.
 
 If a host is unavailable, its movies will be absent until it is running again. Other sources still work. For a changed host address, remove the old server and add it using the new address and pairing code. Keep the password and pairing code private. The host serves on port 8443 within your network. Router port forwarding is not part of this setup.
 
+To watch on an Android TV or Google TV, install the Movie Shelf TV app from the same release and add this PC under **Sources > Add server** with the host's address, pairing code and password. `MovieShelfTV-<version>.zip` has the steps.
+
 The ZIP contains both apps in one folder. Each PC can run either app or both apps. The included host program and certificate helper are started by **MovieShelfHost.exe**. They do not need to be opened directly.
