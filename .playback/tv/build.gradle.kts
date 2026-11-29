@@ -17,8 +17,8 @@ android {
         applicationId = "com.movieshelf.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 502
-        versionName = "0.5.2"
+        versionCode = 503
+        versionName = "0.5.3"
     }
     buildFeatures { compose = true }
     compileOptions {

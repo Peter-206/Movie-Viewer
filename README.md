@@ -10,20 +10,9 @@ For simple step by step setup, including passwords, local folders, and multiple 
 
 ## Installing on Android TV / Google TV
 
-You need only the TV remote and a Windows PC with your movies. Each release also has `MovieShelfTV-<version>.zip` with the APK and these steps as a text file.
+Install **Downloader by AFTVnews** from the TV's Play Store, allow it to install apps, and type the APK link from the latest release. Then run `MovieShelfHost.exe` on a PC on the same Wi-Fi and add it on the TV under **Sources > Add server**.
 
-1. **Same network.** Put the PC and the TV on the same Wi-Fi. Windows must treat that Wi-Fi as Private: **Settings > Network & internet > Wi-Fi > (your network) > Network profile type > Private**.
-2. **Get Downloader.** On the TV, open the Play Store and install **Downloader by AFTVnews**.
-3. **Let Downloader install apps.** On Google TV, go to **Settings > Apps > Downloader > Privacy** (or **Security**) and turn on installing or modifying apps. On other Android TVs, use **Settings > Apps > Security & restrictions > Unknown sources** and turn on Downloader.
-4. **Install Movie Shelf.** Open Downloader, type the direct APK link from the latest release, press **Go**, then **Install**. For 0.5.2 the link is
-   `https://github.com/Peter-206/Movie-Viewer/releases/download/v0.5.2-alpha/MovieShelfTV-0.5.2.apk`
-   File managers such as X-plore can fail on Google TV with Google sign-in errors, so Downloader is the recommended way.
-5. **Share from the PC.** Extract `MovieShelf-win64.zip` and open `MovieShelfHost.exe`. Select **Choose folder**, pick the address that starts with `192.168.` or `10.` (not `127.0.0.1`), set a password of at least 12 characters, and select **Start sharing**. Allow it through Windows Firewall on Private networks. Leave the window open and note the address and pairing code. The app always uses port 8443.
-6. **Add the PC on the TV.** Open **Movie Shelf > Sources > Add server** and enter the PC's address, the pairing code and the password. Repeat for more PCs to combine them into one library.
-
-To update, repeat step 4 with the newer link. Your servers and settings are kept.
-
-**Can't connect?** Usually the TV and PC are on different networks (a guest network, or 2.4 GHz and 5 GHz showing up as separate networks), the Windows network profile is Public, or the router blocks devices from talking to each other (AP or client isolation).
+Read the full step by step guide in [INSTALL-ON-TV.md](INSTALL-ON-TV.md). Each release also has `MovieShelfTV-<version>.zip` with the APK and the same guide.
 
 ## Build from source
 
